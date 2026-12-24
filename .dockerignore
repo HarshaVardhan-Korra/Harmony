@@ -1,0 +1,8 @@
+# Build with: docker build -f backend/Dockerfile .  (from the project root)
+**/node_modules
+backend/.env
+backend/uploads/songs
+backend/test
+**/*.log
+.cloud-attachments
+.freebuff

@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Secrets: keep .env local only
+backend/.env
+.env
+
+# Local seed audio files (the app streams songs from YouTube)
+backend/uploads/songs/
+
+# Logs and editor files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Tool folders
+.cloud-attachments/
+.freebuff/
