@@ -4362,13 +4362,21 @@
             if (input) { input.value = ''; input.disabled = true; }
             if (sendBtn) sendBtn.disabled = true;
             try {
-                const res = await api('/api/chatbot', {
+                const askBot = () => api('/api/chatbot', {
                     method: 'POST',
                     body: JSON.stringify({ message, history: prior })
                 });
+                let res = await askBot();
+                // The free server can wake up slowly. Try one more time.
+                if (res && !res.success && res.message === 'Server error') {
+                    await new Promise(r => setTimeout(r, 2500));
+                    res = await askBot();
+                }
                 if (thinking) thinking.remove();
                 if (!res || !res.success) {
-                    appendAiBubble('bot', (res && res.message) || 'I could not answer now. Try again.');
+                    const msg = (res && res.message && res.message !== 'Server error')
+                        ? res.message : 'The server is busy now. Please try again in a moment.';
+                    appendAiBubble('bot', msg);
                     return;
                 }
                 const reply = (res.data && res.data.reply) || 'Ask me for a song or a mood.';

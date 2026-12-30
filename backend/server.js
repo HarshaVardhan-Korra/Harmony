@@ -718,15 +718,19 @@ async function resolveYtAudio(videoId, attempt = 1) {
     // Collect links from more than one client and test each one at 1 MB.
     const candidates = [];
     const seen = new Set();
-    for (const client of ['VISIONOS', 'IOS', 'ANDROID_VR']) {
+    const diag = [];
+    for (const client of ['VISIONOS', 'IOS', 'ANDROID_VR', 'TV', 'WEB_EMBEDDED', 'ANDROID', 'MWEB', 'WEB']) {
         let info;
         try {
             info = await yt.getInfo(videoId, pot ? { client, po_token: pot } : { client });
         } catch (e) {
+            diag.push(`${client}: ERR ${String((e && e.message) || e).slice(0, 140)}`);
             continue;
         }
+        const st = info.playability_status || {};
         const formats = (info.streaming_data && info.streaming_data.adaptive_formats) || [];
         const audio = formats.filter(f => String(f.mime_type || '').startsWith('audio') && f.url);
+        diag.push(`${client}: ${st.status || '?'}${st.reason ? ' ' + st.reason : ''} audio=${audio.length}`);
         const best = (type) => audio
             .filter(f => String(f.mime_type || '').includes(type))
             .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0];
@@ -741,7 +745,12 @@ async function resolveYtAudio(videoId, attempt = 1) {
             });
         }
     }
-    if (!candidates.length) throw new Error('No audio stream found for this video');
+    if (!candidates.length) {
+        console.warn('YouTube audio clients:', diag.join(' | '));
+        const err = new Error('No audio stream found for this video');
+        err.details = diag.join(' | ');
+        throw err;
+    }
 
     // Pick the first link that can serve data beyond the first 1 MB.
     let chosen = null;
@@ -1404,9 +1413,12 @@ app.get('/api/youtube/audio/:videoId', async (req, res) => {
         if (!res.destroyed) res.end();
     } catch (error) {
         if (error.name === 'AbortError') return;
-        console.error('YouTube audio error:', error.message);
-        if (!res.headersSent) res.status(502).json({ success: false, message: 'Could not load this audio' });
-        else res.destroy();
+        console.error('YouTube audio error:', error.message, error.details ? '[' + error.details + ']' : '');
+        if (!res.headersSent) {
+            const body = { success: false, message: 'Could not load this audio' };
+            if (req.query.debug) body.details = error.details || error.message;
+            res.status(502).json(body);
+        } else res.destroy();
     }
 });
 
