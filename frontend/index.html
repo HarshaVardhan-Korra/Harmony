@@ -1599,7 +1599,7 @@
                 const AC = window.AudioContext || window.webkitAudioContext;
                 if (!AC) return;
                 audioCtx = new AC();
-                const src = audioCtx.createMediaElementSource(player.audio);
+                const src = audioCtx.createMediaElementSource(player.audio._el || player.audio);
                 const bass = audioCtx.createBiquadFilter();
                 bass.type = 'lowshelf'; bass.frequency.value = 120;
                 const mid = audioCtx.createBiquadFilter();
@@ -2131,8 +2131,8 @@
                 }
                 if (currentSong !== song) return;
                 if (audioSrc) {
-                    ensureAudioGraph();
                     this.audio.src = audioSrc;
+                    ensureAudioGraph();
                     this.audio.load();
                     if (autoplay) {
                         this.audio.play().catch(e => {
