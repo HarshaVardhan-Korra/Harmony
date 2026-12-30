@@ -1589,6 +1589,8 @@
         }
 
         function ensureAudioGraph() {
+            // YouTube songs play in an iframe. The equalizer cannot change them.
+            if (player && player.audio && player.audio.isYt) return;
             if (audioCtx) {
                 if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
                 return;
@@ -1687,13 +1689,329 @@
             status.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
         }
 
+        // ====================== YOUTUBE BROWSER PLAYER ======================
+        // YouTube blocks audio streaming from server IP addresses like Render.
+        // So YouTube songs play in this browser with the official YouTube player.
+        // This class acts like the audio element the player code already uses.
+        const YT_AUDIO_ID_RE = /\/api\/youtube\/audio\/([A-Za-z0-9_-]{11})/;
+
+        function loadYtIframeApi() {
+            if (window.YT && window.YT.Player) return Promise.resolve();
+            if (!window.__harmonyYtApi) {
+                window.__harmonyYtApi = new Promise((resolve) => {
+                    const prev = window.onYouTubeIframeAPIReady;
+                    window.onYouTubeIframeAPIReady = () => {
+                        try { if (typeof prev === 'function') prev(); } catch (e) { /* ignore */ }
+                        resolve();
+                    };
+                    if (!document.getElementById('ytIframeApiScript')) {
+                        const s = document.createElement('script');
+                        s.id = 'ytIframeApiScript';
+                        s.src = 'https://www.youtube.com/iframe_api';
+                        s.async = true;
+                        document.head.appendChild(s);
+                    }
+                });
+            }
+            return window.__harmonyYtApi;
+        }
+
+        class HarmonyAudio {
+            constructor() {
+                this.isYt = false;
+                this._listeners = {};
+                this._src = '';
+                this._paused = true;
+                this._time = 0;
+                this._duration = 0;
+                this._volume = 0.85;
+                this._rate = 1;
+                this._yt = null;
+                this._ytReady = false;
+                this._ytLoading = false;
+                this._ytVideoId = '';
+                this._needCue = false;
+                this._cued = false;
+                this._wantPlay = false;
+                this._startAt = 0;
+                this._metaSent = false;
+                this._poll = null;
+                this._el = null;
+            }
+            addEventListener(type, fn) {
+                (this._listeners[type] = this._listeners[type] || []).push(fn);
+            }
+            _emit(type) {
+                const list = (this._listeners[type] || []).slice();
+                for (const fn of list) {
+                    try { fn({ type, target: this }); } catch (e) { console.warn('Audio event error:', e); }
+                }
+            }
+            get src() {
+                if (this._el && !this.isYt) return this._el.src || this._src;
+                return this._src;
+            }
+            set src(value) { this._loadSrc(value); }
+            get paused() {
+                if (this._el && !this.isYt) return this._el.paused;
+                return this._paused;
+            }
+            get currentTime() {
+                if (this._el && !this.isYt) return this._el.currentTime || 0;
+                return this._time;
+            }
+            set currentTime(value) {
+                const v = Number(value) || 0;
+                if (this._el && !this.isYt) { try { this._el.currentTime = v; } catch (e) { /* ignore */ } return; }
+                this._time = v;
+                if (this._yt && this._ytReady && this._ytVideoId && this._cued) {
+                    try { this._yt.seekTo(v, true); } catch (e) { /* ignore */ }
+                } else {
+                    this._startAt = v;
+                }
+            }
+            get duration() {
+                if (this._el && !this.isYt) return this._el.duration || 0;
+                return this._duration;
+            }
+            get readyState() {
+                if (this._el && !this.isYt) return this._el.readyState;
+                return this._ytVideoId ? 1 : 0;
+            }
+            get volume() {
+                if (this._el && !this.isYt) return this._el.volume;
+                return this._volume;
+            }
+            set volume(value) {
+                const v = Math.max(0, Math.min(1, Number(value)));
+                if (isNaN(v)) return;
+                this._volume = v;
+                if (this._el && !this.isYt) { this._el.volume = v; return; }
+                if (this._yt && this._ytReady) { try { this._yt.setVolume(Math.round(v * 100)); } catch (e) { /* ignore */ } }
+            }
+            get playbackRate() {
+                if (this._el && !this.isYt) return this._el.playbackRate;
+                return this._rate;
+            }
+            set playbackRate(value) {
+                const v = Number(value) || 1;
+                this._rate = v;
+                if (this._el && !this.isYt) { this._el.playbackRate = v; return; }
+                if (this._yt && this._ytReady) { try { this._yt.setPlaybackRate(v); } catch (e) { /* ignore */ } }
+            }
+            load() {
+                if (this._el && !this.isYt) { try { this._el.load(); } catch (e) { /* ignore */ } return; }
+                this._cueYt();
+            }
+            play() {
+                if (this._el && !this.isYt) return this._el.play();
+                this._wantPlay = true;
+                if (this._yt && this._ytReady && this._ytVideoId) {
+                    if (this._cued) {
+                        try {
+                            const p = this._yt.playVideo();
+                            if (p && typeof p.catch === 'function') p.catch(() => {});
+                        } catch (e) { /* ignore */ }
+                    } else if (this._needCue) {
+                        this._cueYt();
+                    }
+                } else {
+                    this._ensureYtPlayer();
+                }
+                return Promise.resolve();
+            }
+            pause() {
+                if (this._el && !this.isYt) { this._el.pause(); return; }
+                this._wantPlay = false;
+                this._paused = true;
+                if (this._yt && this._ytReady) { try { this._yt.pauseVideo(); } catch (e) { /* ignore */ } }
+            }
+            removeAttribute(name) {
+                if (String(name).toLowerCase() !== 'src') return;
+                this._clearYt();
+                if (this._el) { try { this._el.pause(); this._el.removeAttribute('src'); } catch (e) { /* ignore */ } }
+                this._src = '';
+                this._paused = true;
+            }
+            _loadSrc(url) {
+                this._src = String(url || '');
+                this._stopPoll();
+                const m = YT_AUDIO_ID_RE.exec(this._src);
+                if (m) {
+                    this.isYt = true;
+                    if (this._el) { try { this._el.pause(); } catch (e) { /* ignore */ } this._el = null; }
+                    this._ytVideoId = m[1];
+                    this._needCue = true;
+                    this._cued = false;
+                    this._wantPlay = false;
+                    this._metaSent = false;
+                    this._paused = true;
+                    this._time = 0;
+                    this._duration = 0;
+                    this._startAt = 0;
+                    if (this._yt && this._ytReady) this._cueYt();
+                    else this._ensureYtPlayer();
+                    return;
+                }
+                // Not a YouTube link: use a normal audio element.
+                this.isYt = false;
+                this._clearYt();
+                if (!this._el) this._makeEl();
+                this._el.src = this._src;
+            }
+            _makeEl() {
+                const el = new Audio();
+                el.crossOrigin = 'anonymous';
+                el.preload = 'metadata';
+                el.volume = this._volume;
+                el.addEventListener('timeupdate', () => this._emit('timeupdate'));
+                el.addEventListener('ended', () => this._emit('ended'));
+                el.addEventListener('play', () => this._emit('play'));
+                el.addEventListener('pause', () => this._emit('pause'));
+                el.addEventListener('loadedmetadata', () => this._emit('loadedmetadata'));
+                el.addEventListener('error', () => this._emit('error'));
+                el.addEventListener('playing', () => this._emit('playing'));
+                el.addEventListener('seeked', () => this._emit('seeked'));
+                this._el = el;
+            }
+            _ensureYtPlayer() {
+                if (this._yt || this._ytLoading) return;
+                this._ytLoading = true;
+                loadYtIframeApi().then(() => {
+                    this._ytLoading = false;
+                    if (this._yt) return;
+                    if (!window.YT || !window.YT.Player) { this._emit('error'); return; }
+                    if (!document.getElementById('harmonyYtBox')) {
+                        const box = document.createElement('div');
+                        box.id = 'harmonyYtBox';
+                        box.style.cssText = 'position:fixed;left:-9999px;top:0;width:200px;height:1px;overflow:hidden;opacity:0;pointer-events:none;';
+                        const holder = document.createElement('div');
+                        holder.id = 'harmonyYtTarget';
+                        box.appendChild(holder);
+                        document.body.appendChild(box);
+                    }
+                    this._yt = new window.YT.Player('harmonyYtTarget', {
+                        width: '200',
+                        height: '1',
+                        playerVars: {
+                            autoplay: 0, controls: 0, disablekb: 1, fs: 0,
+                            playsinline: 1, rel: 0, modestbranding: 1, iv_load_policy: 3,
+                            origin: location.origin
+                        },
+                        events: {
+                            onReady: () => this._onYtReady(),
+                            onStateChange: (e) => this._onYtState(e),
+                            onError: (e) => this._onYtError(e)
+                        }
+                    });
+                }).catch((e) => {
+                    this._ytLoading = false;
+                    console.warn('YouTube player could not load:', e);
+                    this._emit('error');
+                });
+            }
+            _onYtReady() {
+                this._ytReady = true;
+                try {
+                    this._yt.setVolume(Math.round(this._volume * 100));
+                    if (this._rate !== 1) this._yt.setPlaybackRate(this._rate);
+                } catch (e) { /* ignore */ }
+                if (this._ytVideoId) this._cueYt();
+            }
+            _cueYt() {
+                if (!this._yt || !this._ytReady || !this._ytVideoId) { this._ensureYtPlayer(); return; }
+                if (this._needCue) {
+                    this._needCue = false;
+                    try {
+                        this._yt.cueVideoById({ videoId: this._ytVideoId, startSeconds: this._startAt || 0 });
+                    } catch (e) { console.warn('YouTube cue failed:', e); }
+                }
+            }
+            _onYtState(e) {
+                const state = e && e.data;
+                if (state === 1) { // playing
+                    this._paused = false;
+                    this._cued = true;
+                    if (!this._metaSent) this._sendMeta();
+                    this._emit('play');
+                    this._emit('playing');
+                    this._startPoll();
+                } else if (state === 2) { // paused
+                    this._paused = true;
+                    this._syncTime();
+                    this._emit('pause');
+                    this._stopPoll();
+                } else if (state === 0) { // ended
+                    this._paused = true;
+                    this._syncTime();
+                    this._stopPoll();
+                    this._emit('ended');
+                } else if (state === 5) { // cued
+                    this._paused = true;
+                    this._cued = true;
+                    this._sendMeta();
+                    if (this._wantPlay && this._yt) {
+                        try {
+                            const p = this._yt.playVideo();
+                            if (p && typeof p.catch === 'function') p.catch(() => {});
+                        } catch (err) { /* ignore */ }
+                    }
+                }
+            }
+            _sendMeta() {
+                if (this._metaSent) return;
+                this._metaSent = true;
+                this._syncTime();
+                this._emit('loadedmetadata');
+            }
+            _onYtError(e) {
+                console.warn('YouTube player error:', e && e.data);
+                this._stopPoll();
+                this._paused = true;
+                this._cued = false;
+                this._emit('pause');
+                this._emit('error');
+            }
+            _syncTime() {
+                if (!this._yt || !this._ytReady) return;
+                try { this._time = this._yt.getCurrentTime() || 0; } catch (e) { /* ignore */ }
+                try {
+                    const d = this._yt.getDuration();
+                    if (d > 0) this._duration = d;
+                } catch (e) { /* ignore */ }
+            }
+            _startPoll() {
+                this._stopPoll();
+                this._poll = setInterval(() => {
+                    if (!this._yt || !this._ytReady) return;
+                    this._syncTime();
+                    this._emit('timeupdate');
+                }, 250);
+            }
+            _stopPoll() {
+                if (this._poll) { clearInterval(this._poll); this._poll = null; }
+            }
+            _clearYt() {
+                this._stopPoll();
+                this._ytVideoId = '';
+                this._needCue = false;
+                this._cued = false;
+                this._wantPlay = false;
+                this._metaSent = false;
+                this._time = 0;
+                this._duration = 0;
+                this._paused = true;
+                if (this._yt && this._ytReady) {
+                    try { this._yt.stopVideo(); } catch (e) { /* ignore */ }
+                }
+            }
+        }
+
         // ====================== PLAYER ======================
         class MusicPlayer {
             constructor() {
-                this.audio = new Audio();
-                this.audio.crossOrigin = 'anonymous';
+                this.audio = new HarmonyAudio();
                 this.audio.volume = 0.85;
-                this.audio.preload = 'metadata';
                 this.audio.addEventListener('timeupdate', () => {
                     this.updateProgress();
                     syncLyrics(this.audio.currentTime);
@@ -2362,6 +2680,10 @@
         async function toggleSongOffline(song) {
             if (!song || !song._id) return;
             if (!currentUser) { showToast('Login to download songs for offline use.'); return; }
+            if (song.youtubeId || String(song._id || '').startsWith('yt_')) {
+                showToast('Songs from YouTube cannot be saved for offline use.');
+                return;
+            }
             if (!canSaveOffline(song)) { showToast('This song cannot be saved for offline use.'); return; }
             if (isOfflineCached(song)) { await removeSongOffline(song); return; }
             if (!('caches' in window)) { showToast('This browser cannot save songs offline.'); return; }
@@ -4628,6 +4950,13 @@
         async function studioUseCurrentSong() {
             if (!currentSong) {
                 studioSetStatus('Play a song first, then tap again to use it as background music.');
+                return;
+            }
+            const isYtSong = !!(currentSong.youtubeId
+                || String(currentSong._id || '').startsWith('yt_')
+                || /\/api\/youtube\/audio\//.test(String(currentSong.audioUrl || '')));
+            if (isYtSong) {
+                studioSetStatus('Songs from YouTube cannot be used as background music. Upload an MP3 or WAV file instead.');
                 return;
             }
             const src = songAudioUrl(currentSong);
