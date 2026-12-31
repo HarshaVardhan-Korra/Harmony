@@ -384,24 +384,27 @@
         #npTitle { font-size: clamp(21px, 4vw, 28px); font-weight: 800; text-align: center; letter-spacing: -0.5px; line-height: 1.2; }
         #npArtist { color: rgba(255,255,255,0.65); font-size: 14px; font-weight: 500; text-align: center; margin-top: 4px; }
         .lyrics {
-            position: relative; flex: 1; min-height: 70px; overflow-y: auto; margin: 16px 0 10px; padding: 4px 4px 20px;
-            text-align: left; line-height: 1.35; scroll-behavior: smooth; scrollbar-width: none;
-            -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 12%, #000 84%, transparent 100%);
-            mask-image: linear-gradient(180deg, transparent 0, #000 12%, #000 84%, transparent 100%);
+            position: relative; flex: 0 0 auto; height: 150px; overflow-y: auto; margin: 14px 0 8px; padding: 54px 6px;
+            text-align: center; line-height: 1.3; scroll-behavior: smooth; scrollbar-width: none;
+            -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 20%, #000 80%, transparent 100%);
+            mask-image: linear-gradient(180deg, transparent 0, #000 20%, #000 80%, transparent 100%);
         }
         .lyrics::-webkit-scrollbar { display: none; }
         .lyrics:not(:has(span)) {
             display: flex; align-items: center; justify-content: center; text-align: center;
-            font-size: 15.5px; color: rgba(255,255,255,0.55); line-height: 1.7; padding: 0 18px 34px;
+            font-size: 14px; color: rgba(255,255,255,0.6); line-height: 1.6; padding: 10px 16px;
         }
-        .lyrics > div.lrc-tag { font-size: 11px !important; }
+        .lyrics > div.lrc-tag { display: none; }
         .lyrics span {
-            display: block; padding: 9px 4px; font-size: clamp(19px, 3.6vw, 27px); font-weight: 800; letter-spacing: -0.4px;
-            color: rgba(255,255,255,0.27); cursor: pointer; transition: color 0.3s, transform 0.3s, text-shadow 0.3s;
-            transform-origin: left center;
+            display: block; padding: 5px 4px; font-size: clamp(15px, 4.2vw, 19px); font-weight: 600; letter-spacing: -0.2px;
+            color: rgba(255,255,255,0.42); opacity: 0.7; cursor: pointer;
+            transition: color 0.35s, transform 0.35s, opacity 0.35s, text-shadow 0.35s;
+            transform-origin: center center; transform: scale(0.96);
         }
-        .lyrics span:hover { color: rgba(255,255,255,0.6); }
-        .lyrics span.active { color: #fff; text-shadow: 0 0 26px rgba(244,114,182,0.65); transform: scale(1.02); }
+        .lyrics span:hover { color: rgba(255,255,255,0.7); }
+        .lyrics span.near { color: rgba(255,255,255,0.68); opacity: 0.9; }
+        .lyrics span.active { color: #fff; opacity: 1; font-weight: 800; transform: scale(1.06); text-shadow: 0 0 22px rgba(244,114,182,0.6); }
+        .lyrics span:not(.active):not(.near) { opacity: 0.55; }
         .lyrics > div { font-size: 11px !important; letter-spacing: 1.4px !important; text-transform: uppercase; color: rgba(255,255,255,0.45) !important; }
         .np-progress { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
         .np-progress span { font-size: 11.5px; color: rgba(255,255,255,0.6); min-width: 34px; font-variant-numeric: tabular-nums; }
@@ -789,7 +792,7 @@
             background: rgba(255,255,255,0.08); overflow: hidden;
         }
         #miniProgressFill { height: 100%; width: 0%; border-radius: 99px; background: linear-gradient(90deg, #a855f7, #ec4899); transition: width 0.2s linear; }
-        .np-upnext { margin-top: 12px; flex-shrink: 0; max-height: 128px; overflow-y: auto; scrollbar-width: none; }
+        .np-upnext { margin-top: 12px; flex-shrink: 0; max-height: 152px; overflow-y: auto; scrollbar-width: none; }
         .np-upnext::-webkit-scrollbar { display: none; }
         .np-upnext h4 { font-size: 10.5px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; color: rgba(255,255,255,0.55); margin-bottom: 6px; }
         .upnext-item {
@@ -1518,10 +1521,6 @@
                 }
                 if (lyric.lines && lyric.lines.length) {
                     lyricLines = lyric.lines;
-                    const tag = document.createElement('div');
-                    tag.style.cssText = 'font-size:11px;color:#888;margin-bottom:8px;text-transform:uppercase;letter-spacing:0.5px;';
-                    tag.textContent = 'Live lyrics · click a line to jump';
-                    box.appendChild(tag);
                     lyric.lines.forEach(ln => {
                         const span = document.createElement('span');
                         span.textContent = ln.text || '♪';
@@ -1550,7 +1549,10 @@
             }
             if (idx === activeLyricIndex) return;
             activeLyricIndex = idx;
-            lyricSpans.forEach((s, i) => s.classList.toggle('active', i === idx));
+            lyricSpans.forEach((s, i) => {
+                s.classList.toggle('active', i === idx);
+                s.classList.toggle('near', i === idx - 1 || i === idx + 1);
+            });
             if (idx >= 0) {
                 const box = document.getElementById('lyricsContainer');
                 const span = lyricSpans[idx];
